@@ -34,7 +34,7 @@ class WanRingAttentionBlock(torch.nn.Module):
             head_dim=384,
             causal=False,
             scale=384**-0.5,
-            split_kv=4,
+            split_kv=5,
             overlap_put=True,
         )
 
