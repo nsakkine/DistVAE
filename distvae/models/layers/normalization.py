@@ -86,13 +86,15 @@ class PatchGroupNorm(nn.GroupNorm):
         # holding a brighter patch has a mean of its own, and deviations measured from that one
         # leave out how far the patch itself sits from the middle, so the summed variance comes
         # out short of the variance the unsharded norm computes.
-        group_square_sum = ((x - E) ** 2).sum(dim=reduced, dtype=torch.float32)
+        # A value 256 from the mean already squares past fp16's range.
+        square_dtype = torch.float32 if x.dtype == torch.float16 else x.dtype
+        group_square_sum = ((x - E).to(square_dtype) ** 2).sum(dim=reduced, dtype=torch.float32)
         if group_world_size > 1:
             dist.all_reduce(group_square_sum, group=vae_group)
         # Divided by the count, not one less than it, which is the estimator nn.GroupNorm uses.
-        var = (group_square_sum / nelements).view(per_group).to(x.dtype)
+        var = (group_square_sum / nelements).view(per_group).to(square_dtype)
 
-        x = (x - E) / torch.sqrt(var + self.eps)
+        x = (x - E) / torch.sqrt(var + self.eps).to(x.dtype)
         x = x.view(shape[0], -1, *shape[2: ])
         if self.weight is not None and self.bias is not None:
             weight = self.weight.view(1, -1, *([1] * (ndim - 2)))

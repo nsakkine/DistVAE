@@ -230,6 +230,17 @@ def test_it_rounds_no_worse_than_group_norm_in_bfloat16_on_video(world_size, mas
     run_distributed(bfloat16_worker, world_size, ((1, 16, 3, 8, 8), 4, -2, seed), master_port)
 
 
+def test_large_deviations_do_not_overflow_in_float16(seed=42):
+    torch.manual_seed(seed)
+    norm = nn.GroupNorm(num_groups=8, num_channels=16)
+    x = torch.randn(1, 16, 32, 32) * 400
+    with torch.no_grad():
+        expected = norm(x)
+        adapter = GroupNormAdapter(norm, parallel_context=make_parallel_context()).half()
+        actual = adapter(x.half())
+    torch.testing.assert_close(actual.float(), expected, rtol=0, atol=5e-3)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="PatchGroupNorm GLOO multi-rank tests")
     parser.add_argument("--world_size", type=int, default=None)
