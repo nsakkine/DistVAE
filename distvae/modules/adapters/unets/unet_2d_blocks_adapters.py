@@ -5,7 +5,10 @@ import torch
 import torch.nn as nn
 
 from distvae.modules.adapters.downsampling_adapters import Downsample2DAdapter
-from distvae.modules.adapters.layers.attn_adapters import DiffusersAttentionBandAdapter
+from distvae.modules.adapters.layers.attn_adapters import (
+    DiffusersAttentionBandAdapter,
+    runs_its_own_forward,
+)
 from distvae.modules.adapters.resnet_adapters import ResnetBlock2DAdapter
 from distvae.modules.adapters.upsampling_adapters import Upsample2DAdapter
 
@@ -139,6 +142,7 @@ class UNetMidBlock2DAdapter(nn.Module):
     def supports(mid_block: nn.Module) -> bool:
         return (
             isinstance(mid_block, UNetMidBlock2D)
+            and runs_its_own_forward(mid_block)
             and all(
                 isinstance(resnet, ResnetBlock2D)
                 and resnet.time_emb_proj is None

@@ -16,6 +16,7 @@ from distvae.modules.adapters.layers.attn_adapters import (
     DiffusersAttentionBandAdapter,
     GatheredAttentionAdapter,
     attention_adapter,
+    runs_its_own_forward,
 )
 from distvae.utils import ParallelContext, cache_cursor
 from distvae.modules.adapters.resnet_adapters import (
@@ -103,8 +104,8 @@ class HunyuanVideoMidBlockAdapter(nn.Module):
 
     At 720p a decode's temporal chunk holds 72,000 latent positions, and running the whole block
     on every rank took a third of an 8-rank decode. An attention the band cannot reproduce
-    (another processor, more than one head) leaves the block gathered around whole on every
-    rank, as before.
+    (another processor, more than one head), or a forward hook anywhere in the block, leaves it
+    gathered around whole on every rank, as before.
     """
 
     def __init__(
@@ -120,7 +121,7 @@ class HunyuanVideoMidBlockAdapter(nn.Module):
         assert isinstance(mid_block, supported), (
             f"{adapter} does not support mid block except HunyuanVideoMidBlock3D"
         )
-        self.sharded = all(
+        self.sharded = runs_its_own_forward(mid_block) and all(
             DiffusersAttentionBandAdapter.supports(attn)
             for attn in mid_block.attentions
             if attn is not None

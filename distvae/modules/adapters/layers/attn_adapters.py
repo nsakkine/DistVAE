@@ -2,6 +2,7 @@ from typing import Any
 
 import torch
 import torch.nn as nn
+from diffusers.models.attention_processor import AttnProcessor, AttnProcessor2_0
 
 from distvae.modules.adapters.diffusers_blocks import (
     HUNYUAN_VIDEO_15,
@@ -133,6 +134,13 @@ class HunyuanVideo15AttentionBandAdapter(_BandAttentionAdapter):
         return m.proj_out(y) + x
 
 
+def runs_its_own_forward(module: nn.Module) -> bool:
+    """Whether nothing in `module` has a forward hook or a replaced `forward`, as Accelerate's do"""
+    return not any(
+        "forward" in m.__dict__ or m._forward_hooks or m._forward_pre_hooks for m in module.modules()
+    )
+
+
 class DiffusersAttentionBandAdapter(_BandAttentionAdapter):
     """diffusers' `Attention` as VAE mid blocks build it: GroupNorm, one head, a residual
 
@@ -160,9 +168,11 @@ class DiffusersAttentionBandAdapter(_BandAttentionAdapter):
     def supports(module: nn.Module) -> bool:
         """Whether the band computes what `module`'s own processor would"""
         return (
-            type(getattr(module, "processor", None)).__name__ in ("AttnProcessor", "AttnProcessor2_0")
+            type(getattr(module, "processor", None)) in (AttnProcessor, AttnProcessor2_0)
+            and runs_its_own_forward(module)
             and module.heads == 1
             and module.scale_qk
+            and module.scale == module.to_q.out_features**-0.5
             and module.residual_connection
             and not module.is_cross_attention
             and isinstance(module.group_norm, nn.GroupNorm)

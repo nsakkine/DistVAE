@@ -290,7 +290,7 @@ class HunyuanVideoEncoderAdapter(_CausalEncoderAdapter):
 
     That norm reduces over the axis being split, so the base wraps it. Its mid block holds
     diffusers' own attention, flattened over frames and rows and columns together, which the mid
-    block adapter gathers around rather than trying to shard.
+    block adapter shards, gathering only the keys and values.
     """
 
     _label = "HunyuanVideoEncoder"
