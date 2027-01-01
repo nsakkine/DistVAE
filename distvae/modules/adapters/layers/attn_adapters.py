@@ -28,7 +28,7 @@ _MM_OUT_DTYPE = "out_dtype" in (torch.mm.__doc__ or "")
 
 
 def _scores(q: torch.Tensor, k: torch.Tensor) -> torch.Tensor:
-    if q.dtype == torch.float32:
+    if q.dtype not in (torch.float16, torch.bfloat16):
         return torch.mm(q, k.t())
     if _MM_OUT_DTYPE and q.is_cuda:
         return torch.mm(q, k.t(), out_dtype=torch.float32)
@@ -55,16 +55,21 @@ def band_attention(
     per_frame, keys_per_frame = queries // frames, keys // frames
     scale = dim**-0.5
     out = torch.empty_like(q)
-    for b in range(batch):
-        for frame in range(frames):
-            seen = keys if frames == 1 else (frame + 1) * keys_per_frame
-            rows = max(1, _SCORE_BYTES // (4 * seen))
-            start = frame * per_frame
-            for first in range(start, start + per_frame, rows):
-                last = min(first + rows, start + per_frame)
-                scores = _scores(q[b, first:last], k[b, :seen]).mul_(scale)
-                weights = torch.softmax(scores, dim=-1).to(q.dtype)
-                torch.mm(weights, v[b, :seen], out=out[b, first:last])
+    # Autocast would compute the scores in half precision, where they can overflow.
+    with torch.autocast(q.device.type, enabled=False):
+        for b in range(batch):
+            for frame in range(frames):
+                seen = keys if frames == 1 else (frame + 1) * keys_per_frame
+                rows = max(1, _SCORE_BYTES // (4 * seen))
+                start = frame * per_frame
+                for first in range(start, start + per_frame, rows):
+                    last = min(first + rows, start + per_frame)
+                    scores = _scores(q[b, first:last], k[b, :seen]).mul_(scale)
+                    weights = torch.softmax(scores, dim=-1).to(q.dtype)
+                    # Not mm's out=, which autograd refuses.
+                    out[b, first:last] = torch.mm(weights, v[b, :seen])
+                    # Freed here, so the next block does not allocate beside them.
+                    del scores, weights
     return out
 
 

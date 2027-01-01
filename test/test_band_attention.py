@@ -42,17 +42,49 @@ def reference_attention(q, k, v, frames=1):
 
 
 @pytest.mark.parametrize("frames", [1, 3])
-@pytest.mark.parametrize("score_bytes", [None, 4 * 30 * 5])
+@pytest.mark.parametrize("score_bytes", [None, 4 * 10 * 3])
 def test_band_attention_matches_softmax_attention(monkeypatch, frames, score_bytes):
-    # A small score budget splits each frame's queries into blocks of 5 rows or fewer.
+    # The small score budget splits the first frame's 4 queries into blocks of 3 and 1, and later
+    # frames' into single rows.
     if score_bytes is not None:
         monkeypatch.setattr(attn_adapters, "_SCORE_BYTES", score_bytes)
+    blocks = []
+    scores = attn_adapters._scores
+    monkeypatch.setattr(
+        attn_adapters, "_scores", lambda q, k: blocks.append(q.shape[0]) or scores(q, k)
+    )
     torch.manual_seed(0)
     q = torch.randn(2, 4 * frames, 8)
     k = torch.randn(2, 10 * frames, 8)
     v = torch.randn(2, 10 * frames, 8)
     actual = band_attention(q, k, v, frames=frames)
     torch.testing.assert_close(actual, reference_attention(q, k, v, frames))
+    per_batch = [4] * frames if score_bytes is None else [3, 1] + [1] * 4 * (frames - 1)
+    assert blocks == per_batch * 2
+
+
+def test_band_attention_keeps_fp64_precision():
+    torch.manual_seed(0)
+    q, k, v = (torch.randn(1, n, 8, dtype=torch.float64) for n in (4, 10, 10))
+    torch.testing.assert_close(
+        band_attention(q, k, v), reference_attention(q, k, v), rtol=0, atol=1e-12
+    )
+
+
+def test_band_attention_keeps_fp32_scores_under_autocast():
+    torch.manual_seed(0)
+    q, k, v = (torch.randn(1, n, 8) for n in (4, 10, 10))
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        actual = band_attention(q, k, v)
+    torch.testing.assert_close(actual, reference_attention(q, k, v))
+
+
+def test_band_attention_is_differentiable():
+    torch.manual_seed(0)
+    inputs = [torch.randn(1, n, 8, requires_grad=True) for n in (4, 10, 10)]
+    actual = torch.autograd.grad(band_attention(*inputs).square().sum(), inputs)
+    expected = torch.autograd.grad(reference_attention(*inputs).square().sum(), inputs)
+    torch.testing.assert_close(actual, expected)
 
 
 def test_band_attention_rejects_sequences_that_are_not_whole_frames():
