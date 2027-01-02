@@ -103,13 +103,13 @@ def worker(rank, world_size, family, shape, patch_dim, custom, threshold, seed, 
                 adapter = DecoderAdapter(
                     decoder, vae_group=None, patch_dim=patch_dim, shard_mid_block_from=threshold
                 ).eval()
-                assert (adapter.mid_block_band is None) is (custom is not None)
+                banded = custom is None and world_size > 1
+                assert (adapter.mid_block_band is not None) is banded
                 calls = []
                 if adapter.mid_block_band is not None:
                     adapter.mid_block_band.register_forward_hook(lambda *_: calls.append(1))
                 actual = adapter(latents)
-                banded = custom is None and shape[0] * shape[1] >= threshold
-                assert len(calls) == int(banded)
+                assert len(calls) == int(banded and shape[0] * shape[1] >= threshold)
             else:
                 adapter = HunyuanVideoDecoderAdapter(
                     decoder, vae_group=None, patch_dim=patch_dim
@@ -132,6 +132,11 @@ def test_a_2d_mid_block_sharded_over_uneven_bands(master_port, patch_dim, seed=4
 @pytest.mark.gloo
 def test_a_2d_latent_under_the_threshold_runs_its_mid_block_whole(master_port, seed=42):
     run_distributed(worker, 2, ("kl", (16, 16), -2, None, 16 * 16 + 1, seed), master_port)
+
+
+@pytest.mark.gloo
+def test_one_rank_runs_its_2d_mid_block_whole(master_port, seed=42):
+    run_distributed(worker, 1, ("kl", (16, 16), -2, None, 0, seed), master_port)
 
 
 def test_the_sharded_2d_mid_block_shares_the_original_parameters():
