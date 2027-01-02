@@ -2,7 +2,13 @@ def adopt_convolution_parameters(target, original):
     """Make a replacement convolution reuse the original Parameters."""
     target.weight = original.weight
     target.bias = original.bias
+    share_parameter_table(target, original)
     return target
+
+
+def share_parameter_table(target, original):
+    """Keep `target` on `original`'s Parameters when one is replaced, as load_state_dict(assign=True) does"""
+    target._parameters = original._parameters
 
 
 def replace_child_convolution(

@@ -162,7 +162,10 @@ class DiffusersAttentionBandAdapter(_BandAttentionAdapter):
                 f"{type(self).__name__} takes a single-head self-attention with a GroupNorm, a "
                 f"residual and diffusers' own processor"
             )
-        self.group_norm = GroupNormAdapter(module.group_norm, parallel_context=parallel_context)
+        # Not registered as a submodule: `module` owns the norm's parameters, and state_dict() would
+        # otherwise list them twice.
+        group_norm = GroupNormAdapter(module.group_norm, parallel_context=parallel_context)
+        object.__setattr__(self, "group_norm", group_norm)
         self.causal_frames = causal_frames
 
     @staticmethod

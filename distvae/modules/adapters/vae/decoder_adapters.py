@@ -102,11 +102,14 @@ class DecoderAdapter(nn.Module):
         # for a latent of fewer than shard_mid_block_from positions: sharding exchanges halos and
         # reduces GroupNorm statistics, and a small latent's attention does not pay for that.
         self.shard_mid_block_from = shard_mid_block_from
-        self.mid_block_band = None
+        band = None
         if self.parallel_context.world_size > 1 and UNetMidBlock2DAdapter.supports(decoder.mid_block):
-            self.mid_block_band = UNetMidBlock2DAdapter(
+            band = UNetMidBlock2DAdapter(
                 decoder.mid_block, conv_block_size=conv_block_size, **options
             )
+        # Not registered as a submodule: decoder.mid_block owns the parameters, and state_dict()
+        # would otherwise list each of them twice.
+        object.__setattr__(self, "mid_block_band", band)
         self.decoder.up_blocks = nn.ModuleList([
             UpDecoderBlock2DAdapter(
                 up_block, conv_block_size=conv_block_size, **options

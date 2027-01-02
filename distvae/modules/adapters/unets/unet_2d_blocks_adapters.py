@@ -92,23 +92,18 @@ class DownEncoderBlock2DAdapter(nn.Module):
     def forward(self, hidden_states: torch.FloatTensor, *args, **kwargs):
         return self.down_block(hidden_states, *args, **kwargs)
 
-def _shared_copy(module: nn.Module) -> nn.Module:
-    """`module` and its submodules copied, sharing their parameters and buffers with the original"""
+def _copy_with_own_children(module: nn.Module) -> nn.Module:
+    """`module` copied, children shared, so replacing one in the copy leaves the original as it was"""
     clone = copy.copy(module)
-    clone._parameters = dict(module._parameters)
-    clone._buffers = dict(module._buffers)
-    clone._modules = {
-        name: None if child is None else _shared_copy(child)
-        for name, child in module._modules.items()
-    }
+    clone._modules = dict(module._modules)
     return clone
 
 
 class UNetMidBlock2DAdapter(nn.Module):
     """Shards a 2D VAE mid block: residual blocks and attentions both stay on the band
 
-    Built on a copy that shares the original's parameters, which leaves the original as it was
-    to run whole on latents too small for sharding to pay.
+    Leaves the original as it was, to run whole on latents too small for sharding to pay. Both
+    read the same parameters, including any replaced in the original later.
     """
 
     def __init__(
@@ -123,11 +118,11 @@ class UNetMidBlock2DAdapter(nn.Module):
             "UNetMidBlock2DAdapter needs GroupNorm residual blocks without a timestep embedding "
             "and attentions DiffusersAttentionBandAdapter supports"
         )
-        mid_block = _shared_copy(mid_block)
+        mid_block = _copy_with_own_children(mid_block)
         self.mid_block = mid_block
         mid_block.resnets = nn.ModuleList([
             ResnetBlock2DAdapter(
-                resnet,
+                _copy_with_own_children(resnet),
                 conv_block_size=conv_block_size,
                 parallel_context=parallel_context,
             ) for resnet in mid_block.resnets
