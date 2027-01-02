@@ -139,9 +139,12 @@ _BAND_ADAPTERS = (
 
 
 def attention_adapter(module: nn.Module, parallel_context: ParallelContext = None) -> nn.Module:
-    """Shard an attention block: on the band where its layout is known, else by gathering its input"""
+    """Shard an attention block: on the band where its layout is known, else by gathering its input
+
+    A subclass may compute something else in its own forward, which a band adapter never calls.
+    """
     for supported, adapter in _BAND_ADAPTERS:
-        if supported and isinstance(module, supported):
+        if type(module) in supported:
             return adapter(module, parallel_context=parallel_context)
     return GatheredAttentionAdapter(module, parallel_context=parallel_context)
 

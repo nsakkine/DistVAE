@@ -108,6 +108,17 @@ def test_attention_adapter_picks_band_adapters_for_known_blocks():
     assert isinstance(attention_adapter(other, context), GatheredAttentionAdapter)
 
 
+def test_a_subclass_with_its_own_forward_keeps_it():
+    class Halved(autoencoder_kl_wan.WanAttentionBlock):
+        def forward(self, x):
+            return super().forward(x) * 0.5
+
+    block = Halved(8).eval()
+    x = torch.randn(1, 8, 2, 4, 4)
+    with torch.no_grad():
+        torch.testing.assert_close(attention_adapter(block, make_parallel_context())(x), block(x))
+
+
 def _band(whole, patch_dim, rank, world_size):
     """Rank's rows of `whole`, the first ranks taking one extra where they do not divide"""
     size = whole.shape[patch_dim]
