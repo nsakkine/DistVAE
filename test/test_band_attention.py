@@ -33,12 +33,19 @@ autoencoder_kl_wan = pytest.importorskip("diffusers.models.autoencoders.autoenco
 
 
 def reference_attention(q, k, v, frames=1):
-    scores = q @ k.transpose(1, 2) * q.shape[-1] ** -0.5
+    scores = q @ k * q.shape[-1] ** -0.5
     if frames > 1:
         query_frame = torch.arange(frames).repeat_interleave(q.shape[1] // frames)
-        key_frame = torch.arange(frames).repeat_interleave(k.shape[1] // frames)
+        key_frame = torch.arange(frames).repeat_interleave(k.shape[2] // frames)
         scores = scores.masked_fill(key_frame[None, :] > query_frame[:, None], float("-inf"))
-    return torch.softmax(scores, dim=-1) @ v
+    return torch.softmax(scores, dim=-1) @ v.transpose(1, 2)
+
+
+def random_qkv(batch, queries, keys, **options):
+    """q [batch, queries, 8], k and v [batch, 8, keys]"""
+    torch.manual_seed(0)
+    shapes = (queries, 8), (8, keys), (8, keys)
+    return [torch.randn(batch, *shape, **options) for shape in shapes]
 
 
 @pytest.mark.parametrize("frames", [1, 3])
@@ -53,10 +60,7 @@ def test_band_attention_matches_softmax_attention(monkeypatch, frames, score_byt
     monkeypatch.setattr(
         attn_adapters, "_scores", lambda q, k: blocks.append(q.shape[0]) or scores(q, k)
     )
-    torch.manual_seed(0)
-    q = torch.randn(2, 4 * frames, 8)
-    k = torch.randn(2, 10 * frames, 8)
-    v = torch.randn(2, 10 * frames, 8)
+    q, k, v = random_qkv(2, 4 * frames, 10 * frames)
     actual = band_attention(q, k, v, frames=frames)
     torch.testing.assert_close(actual, reference_attention(q, k, v, frames))
     per_batch = [4] * frames if score_bytes is None else [3, 1] + [1] * 4 * (frames - 1)
@@ -64,24 +68,21 @@ def test_band_attention_matches_softmax_attention(monkeypatch, frames, score_byt
 
 
 def test_band_attention_keeps_fp64_precision():
-    torch.manual_seed(0)
-    q, k, v = (torch.randn(1, n, 8, dtype=torch.float64) for n in (4, 10, 10))
+    q, k, v = random_qkv(1, 4, 10, dtype=torch.float64)
     torch.testing.assert_close(
         band_attention(q, k, v), reference_attention(q, k, v), rtol=0, atol=1e-12
     )
 
 
 def test_band_attention_keeps_fp32_scores_under_autocast():
-    torch.manual_seed(0)
-    q, k, v = (torch.randn(1, n, 8) for n in (4, 10, 10))
+    q, k, v = random_qkv(1, 4, 10)
     with torch.autocast("cpu", dtype=torch.bfloat16):
         actual = band_attention(q, k, v)
     torch.testing.assert_close(actual, reference_attention(q, k, v))
 
 
 def test_band_attention_is_differentiable():
-    torch.manual_seed(0)
-    inputs = [torch.randn(1, n, 8, requires_grad=True) for n in (4, 10, 10)]
+    inputs = random_qkv(1, 4, 10, requires_grad=True)
     actual = torch.autograd.grad(band_attention(*inputs).square().sum(), inputs)
     expected = torch.autograd.grad(reference_attention(*inputs).square().sum(), inputs)
     torch.testing.assert_close(actual, expected)
@@ -89,7 +90,7 @@ def test_band_attention_is_differentiable():
 
 def test_band_attention_rejects_sequences_that_are_not_whole_frames():
     with pytest.raises(ValueError, match="do not split into 3 frames"):
-        band_attention(torch.zeros(1, 4, 8), torch.zeros(1, 6, 8), torch.zeros(1, 6, 8), frames=3)
+        band_attention(*random_qkv(1, 4, 6), frames=3)
 
 
 def _hunyuan_video_15_block(channels):
@@ -106,6 +107,17 @@ def test_attention_adapter_picks_band_adapters_for_known_blocks():
         assert isinstance(attention_adapter(block, context), HunyuanVideo15AttentionBandAdapter)
     other = torch.nn.Identity()
     assert isinstance(attention_adapter(other, context), GatheredAttentionAdapter)
+
+
+def test_a_subclass_with_its_own_forward_keeps_it():
+    class Halved(autoencoder_kl_wan.WanAttentionBlock):
+        def forward(self, x):
+            return super().forward(x) * 0.5
+
+    block = Halved(8).eval()
+    x = torch.randn(1, 8, 2, 4, 4)
+    with torch.no_grad():
+        torch.testing.assert_close(attention_adapter(block, make_parallel_context())(x), block(x))
 
 
 def _band(whole, patch_dim, rank, world_size):

@@ -30,27 +30,28 @@ _MM_OUT_DTYPE = "out_dtype" in (torch.mm.__doc__ or "")
 
 def _scores(q: torch.Tensor, k: torch.Tensor) -> torch.Tensor:
     if q.dtype not in (torch.float16, torch.bfloat16):
-        return torch.mm(q, k.t())
+        return torch.mm(q, k)
     if _MM_OUT_DTYPE and q.is_cuda:
-        return torch.mm(q, k.t(), out_dtype=torch.float32)
-    return torch.mm(q.float(), k.float().t())
+        return torch.mm(q, k, out_dtype=torch.float32)
+    return torch.mm(q.float(), k.float())
 
 
 def band_attention(
     q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, frames: int = 1
 ) -> torch.Tensor:
-    """softmax(q k^T / sqrt(d)) v for one head, scores in fp32, a block of query rows at a time
+    """softmax(q k / sqrt(d)) v^T for one head, scores in fp32, a block of query rows at a time
 
-    q is [batch, queries, d] and k, v are [batch, keys, d]. With frames > 1 both sequences hold
-    that many frames one after another, and a query sees its own frame and the ones before it,
-    the causal mask HunyuanVideo's attention builds. Each frame's queries are multiplied by the
-    keys they may see only, so the masked half is never computed and no mask exists.
+    q is [batch, queries, d] and k, v are [batch, d, keys], the layout they are gathered in, so
+    neither needs a copy. With frames > 1 both sequences hold that many frames one after another,
+    and a query sees its own frame and the ones before it, the causal mask HunyuanVideo's
+    attention builds. Each frame's queries are multiplied by the keys they may see only, so the
+    masked half is never computed and no mask exists.
 
     Flash attention parallelises over blocks of queries, so on the one head a VAE has, its time
     hardly falls when a rank brings only its own band's queries. Two GEMMs do fall with them.
     """
     batch, queries, dim = q.shape
-    keys = k.shape[1]
+    keys = k.shape[2]
     if queries % frames or keys % frames:
         raise ValueError(f"{queries} queries and {keys} keys do not split into {frames} frames")
     per_frame, keys_per_frame = queries // frames, keys // frames
@@ -65,10 +66,10 @@ def band_attention(
                 start = frame * per_frame
                 for first in range(start, start + per_frame, rows):
                     last = min(first + rows, start + per_frame)
-                    scores = _scores(q[b, first:last], k[b, :seen]).mul_(scale)
+                    scores = _scores(q[b, first:last], k[b, :, :seen]).mul_(scale)
                     weights = torch.softmax(scores, dim=-1).to(q.dtype)
                     # Not mm's out=, which autograd refuses.
-                    out[b, first:last] = torch.mm(weights, v[b, :seen])
+                    out[b, first:last] = torch.mm(weights, v[b, :, :seen].t())
                     # Freed here, so the next block does not allocate beside them.
                     del scores, weights
     return out
@@ -101,10 +102,10 @@ class _BandAttentionAdapter(nn.Module):
 
     @staticmethod
     def _sequences(band: torch.Tensor, whole: torch.Tensor, channels: int):
-        """Queries from [N, C, ...] and keys and values from [N, 2C, ...] as [N, positions, C]"""
+        """[N, positions, C] queries from [N, C, ...], [N, C, positions] keys and values from [N, 2C, ...]"""
         q = band.flatten(2).transpose(1, 2).contiguous()
-        kv = whole.flatten(2).transpose(1, 2)
-        return q, kv[..., :channels].contiguous(), kv[..., channels:].contiguous()
+        k, v = whole.flatten(2).split(channels, dim=1)
+        return q, k, v
 
 
 class WanAttentionBandAdapter(_BandAttentionAdapter):
@@ -186,11 +187,10 @@ class DiffusersAttentionBandAdapter(_BandAttentionAdapter):
         m = self.module
         batch, channels = x.shape[:2]
         sequence = self.group_norm(x).flatten(2).transpose(1, 2)
-        q = m.to_q(sequence).contiguous()
+        q = m.to_q(sequence)
         kv = torch.cat([m.to_k(sequence), m.to_v(sequence)], dim=-1)
         kv = self._gather(kv.transpose(1, 2).reshape(batch, 2 * channels, *x.shape[2:]))
-        kv = kv.flatten(2).transpose(1, 2)
-        k, v = kv[..., :channels].contiguous(), kv[..., channels:].contiguous()
+        k, v = kv.flatten(2).split(channels, dim=1)
         frames = x.shape[2] if self.causal_frames else 1
         y = band_attention(q, k, v, frames=frames)
         y = m.to_out[1](m.to_out[0](y)).transpose(1, 2).reshape(x.shape)
@@ -204,9 +204,12 @@ _BAND_ADAPTERS = (
 
 
 def attention_adapter(module: nn.Module, parallel_context: ParallelContext = None) -> nn.Module:
-    """Shard an attention block: on the band where its layout is known, else by gathering its input"""
+    """Shard an attention block: on the band where its layout is known, else by gathering its input
+
+    A subclass may compute something else in its own forward, which a band adapter never calls.
+    """
     for supported, adapter in _BAND_ADAPTERS:
-        if supported and isinstance(module, supported):
+        if type(module) in supported:
             return adapter(module, parallel_context=parallel_context)
     return GatheredAttentionAdapter(module, parallel_context=parallel_context)
 
