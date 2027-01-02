@@ -177,7 +177,9 @@ def changed_later_worker(rank, world_size, change, seed, master_port):
 
 
 @pytest.mark.gloo
-@pytest.mark.parametrize("change", ["assigned weights"])
+@pytest.mark.parametrize(
+    "change", ["assigned weights", "processor", "attention hook", "replaced forward"]
+)
 def test_a_2d_mid_block_changed_after_adaptation(master_port, change, seed=42):
     run_distributed(changed_later_worker, 2, (change, seed), master_port)
 
@@ -189,6 +191,16 @@ def test_the_sharded_2d_mid_block_shares_the_original_parameters():
     band = UNetMidBlock2DAdapter(mid_block, parallel_context=make_parallel_context())
     assert {id(p) for p in band.parameters()} == {id(p) for p in mid_block.parameters()}
     assert list(mid_block.resnets) == resnets
+
+
+def test_an_attention_processor_set_after_sharding_is_refused():
+    attn = Attention(
+        16, dim_head=16, heads=1, norm_num_groups=8, residual_connection=True, processor=AttnProcessor()
+    )
+    band = DiffusersAttentionBandAdapter(attn, parallel_context=make_parallel_context())
+    attn.set_processor(OtherProcessor())
+    with pytest.raises(RuntimeError, match="set it before sharding"):
+        band(torch.randn(1, 16, 4, 4))
 
 
 def test_an_attention_that_scales_by_another_head_size_is_not_supported():

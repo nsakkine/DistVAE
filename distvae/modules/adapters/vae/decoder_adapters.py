@@ -140,9 +140,11 @@ class DecoderAdapter(nn.Module):
         sample = decoder.conv_in(sample)
         upscale_dtype = next(iter(decoder.up_blocks.parameters())).dtype
 
+        # Asked again on each decode, as a processor or hook may have been set on the mid block since.
         band = (
             self.mid_block_band is not None
             and sample.shape[-2] * sample.shape[-1] >= self.shard_mid_block_from
+            and UNetMidBlock2DAdapter.supports(decoder.mid_block)
         )
         if band:
             sample = self.mid_block_band(self.patch(sample), latent_embeds)

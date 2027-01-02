@@ -135,6 +135,10 @@ class HunyuanVideo15AttentionBandAdapter(_BandAttentionAdapter):
         return m.proj_out(y) + x
 
 
+# The processors whose attention DiffusersAttentionBandAdapter computes.
+_BAND_PROCESSORS = (AttnProcessor, AttnProcessor2_0)
+
+
 def runs_its_own_forward(module: nn.Module) -> bool:
     """Whether nothing in `module` has a forward hook or a replaced `forward`, as Accelerate's do"""
     return not any(
@@ -172,7 +176,7 @@ class DiffusersAttentionBandAdapter(_BandAttentionAdapter):
     def supports(module: nn.Module) -> bool:
         """Whether the band computes what `module`'s own processor would"""
         return (
-            type(getattr(module, "processor", None)) in (AttnProcessor, AttnProcessor2_0)
+            type(getattr(module, "processor", None)) in _BAND_PROCESSORS
             and runs_its_own_forward(module)
             and module.heads == 1
             and module.scale_qk
@@ -188,6 +192,11 @@ class DiffusersAttentionBandAdapter(_BandAttentionAdapter):
 
     def forward(self, x: torch.Tensor, *args: Any, **kwargs: Any) -> torch.Tensor:
         m = self.module
+        if type(m.processor) not in _BAND_PROCESSORS:
+            raise RuntimeError(
+                f"the attention processor was changed to {type(m.processor).__name__} after the VAE "
+                f"was sharded, and {type(self).__name__} would ignore it; set it before sharding"
+            )
         batch, channels = x.shape[:2]
         sequence = self.group_norm(x).flatten(2).transpose(1, 2)
         q = m.to_q(sequence)
